@@ -1,0 +1,84 @@
+🌐 HeyJordy CX Engine — Starter Seed Repository
+
+heyjordy-cx-engine/
+│
+├── frontend/
+│   ├── package.json
+│   ├── next.config.js
+│   ├── tailwind.config.js
+│   ├── pages/
+│   │   ├── index.jsx
+│   │   ├── login.jsx
+│   │   ├── dashboard.jsx
+│   │   ├── admin.jsx
+│   │   ├── account.jsx
+│   │   └── workflows.jsx
+│   ├── components/
+│   │   ├── ClientDashboard.jsx
+│   │   ├── WorkflowEditor.jsx
+│   │   ├── AnalyticsPanel.jsx
+│   │   ├── AlertPanel.jsx
+│   │   ├── AccountSettings.jsx
+│   │   ├── BillingHistory.jsx
+│   │   └── AdminPanel.jsx
+│   └── utils/
+│       └── api.js
+│
+├── backend/
+│   ├── package.json
+│   ├── server.js
+│   ├── routes/
+│   │   ├── authRoutes.js
+│   │   ├── workflowRoutes.js
+│   │   ├── messagingRoutes.js
+│   │   ├── voiceRoutes.js
+│   │   ├── analyticsRoutes.js
+│   │   ├── billingRoutes.js
+│   │   ├── accountRoutes.js
+│   │   └── adminRoutes.js
+│   ├── controllers/
+│   │   ├── authController.js
+│   │   ├── workflowController.js
+│   │   ├── messagingController.js
+│   │   ├── voiceController.js
+│   │   ├── analyticsController.js
+│   │   ├── billingController.js
+│   │   ├── accountController.js
+│   │   ├── onboardingController.js
+│   │   └── adminController.js
+│   ├── services/
+│   │   ├── multiTenantService.js
+│   │   ├── workflowService.js
+│   │   ├── messagingService.js
+│   │   ├── voiceOrchestrationService.js
+│   │   ├── advancedVoiceService.js
+│   │   ├── guardrailService.js
+│   │   ├── aiMemoryService.js
+│   │   ├── ragRefreshService.js
+│   │   ├── alertingService.js
+│   │   ├── loggingService.js
+│   │   ├── errorRecoveryService.js
+│   │   ├── metricsService.js
+│   │   ├── billingService.js
+│   │   └── accountService.js
+│   ├── middlewares/
+│   │   ├── authMiddleware.js
+│   │   ├── guardrailMiddleware.js
+│   │   └── securityMiddleware.js
+│   └── utils/
+│       ├── db.js
+│       ├── pineconeClient.js
+│       └── emailClient.js
+│
+├── infrastructure/
+│   ├── aws/
+│   │   ├── deploy.yaml
+│   │   └── terraform.tf
+│   └── k8s/
+│       └── deployment.yaml
+│
+├── scripts/
+│   └── seedTemplates.js
+│
+└── README.md
+
