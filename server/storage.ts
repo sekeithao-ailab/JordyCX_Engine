@@ -1,38 +1,391 @@
-import { type User, type InsertUser } from "@shared/schema";
-import { randomUUID } from "crypto";
+import {
+  users,
+  tenants,
+  conversations,
+  messages,
+  workflows,
+  workflowTemplates,
+  analyticsEvents,
+  aiMemory,
+  type User,
+  type UpsertUser,
+  type Tenant,
+  type InsertTenant,
+  type Conversation,
+  type InsertConversation,
+  type Message,
+  type InsertMessage,
+  type Workflow,
+  type InsertWorkflow,
+  type WorkflowTemplate,
+  type InsertWorkflowTemplate,
+  type AnalyticsEvent,
+  type InsertAnalyticsEvent,
+} from "@shared/schema";
+import { db } from "./db";
+import { eq, desc, and, sql, count } from "drizzle-orm";
 
-// modify the interface with any CRUD methods
-// you might need
-
+// Interface for storage operations
 export interface IStorage {
+  // User operations (IMPORTANT: mandatory for Replit Auth)
   getUser(id: string): Promise<User | undefined>;
-  getUserByUsername(username: string): Promise<User | undefined>;
-  createUser(user: InsertUser): Promise<User>;
+  upsertUser(user: UpsertUser): Promise<User>;
+  getAllUsers(): Promise<User[]>;
+  updateUserRole(id: string, role: string): Promise<User | undefined>;
+  ensureUserHasTenant(userId: string): Promise<string>;
+
+  // Tenant operations
+  getTenant(id: string): Promise<Tenant | undefined>;
+  getTenantBySlug(slug: string): Promise<Tenant | undefined>;
+  createTenant(tenant: InsertTenant): Promise<Tenant>;
+  getAllTenants(): Promise<Tenant[]>;
+
+  // Conversation operations
+  getConversation(id: string): Promise<Conversation | undefined>;
+  getConversationWithMessages(id: string): Promise<(Conversation & { messages: Message[] }) | undefined>;
+  getConversationsByTenant(tenantId: string, limit?: number): Promise<Conversation[]>;
+  getConversationsByUser(userId: string, limit?: number): Promise<Conversation[]>;
+  createConversation(conversation: InsertConversation): Promise<Conversation>;
+  updateConversation(id: string, data: Partial<Conversation>): Promise<Conversation | undefined>;
+  getAllConversations(limit?: number): Promise<Conversation[]>;
+
+  // Message operations
+  getMessage(id: string): Promise<Message | undefined>;
+  getMessagesByConversation(conversationId: string): Promise<Message[]>;
+  createMessage(message: InsertMessage): Promise<Message>;
+
+  // Workflow operations
+  getWorkflow(id: string): Promise<Workflow | undefined>;
+  getWorkflowsByTenant(tenantId: string, limit?: number): Promise<Workflow[]>;
+  getWorkflowsByUser(userId: string, limit?: number): Promise<Workflow[]>;
+  createWorkflow(workflow: InsertWorkflow): Promise<Workflow>;
+  updateWorkflow(id: string, data: Partial<Workflow>): Promise<Workflow | undefined>;
+  deleteWorkflow(id: string): Promise<void>;
+  getAllWorkflows(limit?: number): Promise<Workflow[]>;
+
+  // Workflow Template operations
+  getWorkflowTemplates(): Promise<WorkflowTemplate[]>;
+  createWorkflowTemplate(template: InsertWorkflowTemplate): Promise<WorkflowTemplate>;
+
+  // Analytics operations
+  createAnalyticsEvent(event: InsertAnalyticsEvent): Promise<AnalyticsEvent>;
+  getAnalyticsByTenant(tenantId: string): Promise<AnalyticsEvent[]>;
+
+  // Stats operations
+  getDashboardMetrics(tenantId?: string): Promise<{
+    totalConversations: number;
+    activeConversations: number;
+    totalWorkflows: number;
+    activeWorkflows: number;
+    avgResponseTime: string;
+    satisfactionRate: number;
+  }>;
+  getAdminStats(): Promise<{
+    totalUsers: number;
+    totalTenants: number;
+    totalWorkflows: number;
+    totalConversations: number;
+    activeWorkflows: number;
+    recentSignups: number;
+  }>;
 }
 
-export class MemStorage implements IStorage {
-  private users: Map<string, User>;
-
-  constructor() {
-    this.users = new Map();
-  }
-
+export class DatabaseStorage implements IStorage {
+  // User operations (IMPORTANT: mandatory for Replit Auth)
   async getUser(id: string): Promise<User | undefined> {
-    return this.users.get(id);
-  }
-
-  async getUserByUsername(username: string): Promise<User | undefined> {
-    return Array.from(this.users.values()).find(
-      (user) => user.username === username,
-    );
-  }
-
-  async createUser(insertUser: InsertUser): Promise<User> {
-    const id = randomUUID();
-    const user: User = { ...insertUser, id };
-    this.users.set(id, user);
+    const [user] = await db.select().from(users).where(eq(users.id, id));
     return user;
   }
+
+  async upsertUser(userData: UpsertUser): Promise<User> {
+    const [user] = await db
+      .insert(users)
+      .values(userData)
+      .onConflictDoUpdate({
+        target: users.id,
+        set: {
+          ...userData,
+          updatedAt: new Date(),
+        },
+      })
+      .returning();
+    return user;
+  }
+
+  async getAllUsers(): Promise<User[]> {
+    return db.select().from(users).orderBy(desc(users.createdAt));
+  }
+
+  async updateUserRole(id: string, role: string): Promise<User | undefined> {
+    const [user] = await db
+      .update(users)
+      .set({ role: role as any, updatedAt: new Date() })
+      .where(eq(users.id, id))
+      .returning();
+    return user;
+  }
+
+  async ensureUserHasTenant(userId: string): Promise<string> {
+    const user = await this.getUser(userId);
+    if (user?.tenantId) {
+      return user.tenantId;
+    }
+
+    // Create a personal tenant for the user
+    const tenant = await db.insert(tenants).values({
+      name: user?.email ? `${user.email.split('@')[0]}'s Workspace` : 'My Workspace',
+      slug: `workspace-${userId.substring(0, 8)}-${Date.now()}`,
+      ownerId: userId,
+      plan: 'free',
+      isActive: true,
+    }).returning();
+
+    // Update user with tenant
+    await db.update(users)
+      .set({ tenantId: tenant[0].id, updatedAt: new Date() })
+      .where(eq(users.id, userId));
+
+    return tenant[0].id;
+  }
+
+  // Tenant operations
+  async getTenant(id: string): Promise<Tenant | undefined> {
+    const [tenant] = await db.select().from(tenants).where(eq(tenants.id, id));
+    return tenant;
+  }
+
+  async getTenantBySlug(slug: string): Promise<Tenant | undefined> {
+    const [tenant] = await db.select().from(tenants).where(eq(tenants.slug, slug));
+    return tenant;
+  }
+
+  async createTenant(tenant: InsertTenant): Promise<Tenant> {
+    const [newTenant] = await db.insert(tenants).values(tenant).returning();
+    return newTenant;
+  }
+
+  async getAllTenants(): Promise<Tenant[]> {
+    return db.select().from(tenants).orderBy(desc(tenants.createdAt));
+  }
+
+  // Conversation operations
+  async getConversation(id: string): Promise<Conversation | undefined> {
+    const [conversation] = await db.select().from(conversations).where(eq(conversations.id, id));
+    return conversation;
+  }
+
+  async getConversationWithMessages(id: string): Promise<(Conversation & { messages: Message[] }) | undefined> {
+    const [conversation] = await db.select().from(conversations).where(eq(conversations.id, id));
+    if (!conversation) return undefined;
+    
+    const msgs = await db.select().from(messages)
+      .where(eq(messages.conversationId, id))
+      .orderBy(messages.createdAt);
+    
+    return { ...conversation, messages: msgs };
+  }
+
+  async getConversationsByTenant(tenantId: string, limit = 50): Promise<Conversation[]> {
+    return db.select().from(conversations)
+      .where(eq(conversations.tenantId, tenantId))
+      .orderBy(desc(conversations.lastMessageAt))
+      .limit(limit);
+  }
+
+  async getConversationsByUser(userId: string, limit = 50): Promise<Conversation[]> {
+    // Get user's tenant first
+    const user = await this.getUser(userId);
+    if (!user?.tenantId) {
+      return db.select().from(conversations)
+        .orderBy(desc(conversations.lastMessageAt))
+        .limit(limit);
+    }
+    return this.getConversationsByTenant(user.tenantId, limit);
+  }
+
+  async createConversation(conversation: InsertConversation): Promise<Conversation> {
+    const [newConversation] = await db.insert(conversations).values(conversation).returning();
+    return newConversation;
+  }
+
+  async updateConversation(id: string, data: Partial<Conversation>): Promise<Conversation | undefined> {
+    const [conversation] = await db
+      .update(conversations)
+      .set({ ...data, updatedAt: new Date() })
+      .where(eq(conversations.id, id))
+      .returning();
+    return conversation;
+  }
+
+  async getAllConversations(limit = 100): Promise<Conversation[]> {
+    return db.select().from(conversations)
+      .orderBy(desc(conversations.lastMessageAt))
+      .limit(limit);
+  }
+
+  // Message operations
+  async getMessage(id: string): Promise<Message | undefined> {
+    const [message] = await db.select().from(messages).where(eq(messages.id, id));
+    return message;
+  }
+
+  async getMessagesByConversation(conversationId: string): Promise<Message[]> {
+    return db.select().from(messages)
+      .where(eq(messages.conversationId, conversationId))
+      .orderBy(messages.createdAt);
+  }
+
+  async createMessage(message: InsertMessage): Promise<Message> {
+    const [newMessage] = await db.insert(messages).values(message).returning();
+    
+    // Update conversation last message time
+    await db.update(conversations)
+      .set({ lastMessageAt: new Date(), updatedAt: new Date() })
+      .where(eq(conversations.id, message.conversationId));
+    
+    return newMessage;
+  }
+
+  // Workflow operations
+  async getWorkflow(id: string): Promise<Workflow | undefined> {
+    const [workflow] = await db.select().from(workflows).where(eq(workflows.id, id));
+    return workflow;
+  }
+
+  async getWorkflowsByTenant(tenantId: string, limit = 50): Promise<Workflow[]> {
+    return db.select().from(workflows)
+      .where(eq(workflows.tenantId, tenantId))
+      .orderBy(desc(workflows.createdAt))
+      .limit(limit);
+  }
+
+  async getWorkflowsByUser(userId: string, limit = 50): Promise<Workflow[]> {
+    const user = await this.getUser(userId);
+    if (!user?.tenantId) {
+      return db.select().from(workflows)
+        .orderBy(desc(workflows.createdAt))
+        .limit(limit);
+    }
+    return this.getWorkflowsByTenant(user.tenantId, limit);
+  }
+
+  async createWorkflow(workflow: InsertWorkflow): Promise<Workflow> {
+    const [newWorkflow] = await db.insert(workflows).values(workflow).returning();
+    return newWorkflow;
+  }
+
+  async updateWorkflow(id: string, data: Partial<Workflow>): Promise<Workflow | undefined> {
+    const [workflow] = await db
+      .update(workflows)
+      .set({ ...data, updatedAt: new Date() })
+      .where(eq(workflows.id, id))
+      .returning();
+    return workflow;
+  }
+
+  async deleteWorkflow(id: string): Promise<void> {
+    await db.delete(workflows).where(eq(workflows.id, id));
+  }
+
+  async getAllWorkflows(limit = 100): Promise<Workflow[]> {
+    return db.select().from(workflows)
+      .orderBy(desc(workflows.createdAt))
+      .limit(limit);
+  }
+
+  // Workflow Template operations
+  async getWorkflowTemplates(): Promise<WorkflowTemplate[]> {
+    return db.select().from(workflowTemplates).orderBy(workflowTemplates.name);
+  }
+
+  async createWorkflowTemplate(template: InsertWorkflowTemplate): Promise<WorkflowTemplate> {
+    const [newTemplate] = await db.insert(workflowTemplates).values(template).returning();
+    return newTemplate;
+  }
+
+  // Analytics operations
+  async createAnalyticsEvent(event: InsertAnalyticsEvent): Promise<AnalyticsEvent> {
+    const [newEvent] = await db.insert(analyticsEvents).values(event).returning();
+    return newEvent;
+  }
+
+  async getAnalyticsByTenant(tenantId: string): Promise<AnalyticsEvent[]> {
+    return db.select().from(analyticsEvents)
+      .where(eq(analyticsEvents.tenantId, tenantId))
+      .orderBy(desc(analyticsEvents.createdAt));
+  }
+
+  // Stats operations
+  async getDashboardMetrics(tenantId?: string): Promise<{
+    totalConversations: number;
+    activeConversations: number;
+    totalWorkflows: number;
+    activeWorkflows: number;
+    avgResponseTime: string;
+    satisfactionRate: number;
+  }> {
+    const [convStats] = await db
+      .select({ count: count() })
+      .from(conversations);
+    
+    const [activeConvStats] = await db
+      .select({ count: count() })
+      .from(conversations)
+      .where(eq(conversations.status, 'active'));
+
+    const [workflowStats] = await db
+      .select({ count: count() })
+      .from(workflows);
+
+    const [activeWorkflowStats] = await db
+      .select({ count: count() })
+      .from(workflows)
+      .where(eq(workflows.status, 'active'));
+
+    return {
+      totalConversations: convStats?.count || 0,
+      activeConversations: activeConvStats?.count || 0,
+      totalWorkflows: workflowStats?.count || 0,
+      activeWorkflows: activeWorkflowStats?.count || 0,
+      avgResponseTime: "< 2 min",
+      satisfactionRate: 92,
+    };
+  }
+
+  async getAdminStats(): Promise<{
+    totalUsers: number;
+    totalTenants: number;
+    totalWorkflows: number;
+    totalConversations: number;
+    activeWorkflows: number;
+    recentSignups: number;
+  }> {
+    const [userStats] = await db.select({ count: count() }).from(users);
+    const [tenantStats] = await db.select({ count: count() }).from(tenants);
+    const [workflowStats] = await db.select({ count: count() }).from(workflows);
+    const [convStats] = await db.select({ count: count() }).from(conversations);
+    const [activeWorkflowStats] = await db
+      .select({ count: count() })
+      .from(workflows)
+      .where(eq(workflows.status, 'active'));
+
+    // Count users created in the last 7 days
+    const weekAgo = new Date();
+    weekAgo.setDate(weekAgo.getDate() - 7);
+    const [recentUsers] = await db
+      .select({ count: count() })
+      .from(users)
+      .where(sql`${users.createdAt} > ${weekAgo}`);
+
+    return {
+      totalUsers: userStats?.count || 0,
+      totalTenants: tenantStats?.count || 0,
+      totalWorkflows: workflowStats?.count || 0,
+      totalConversations: convStats?.count || 0,
+      activeWorkflows: activeWorkflowStats?.count || 0,
+      recentSignups: recentUsers?.count || 0,
+    };
+  }
 }
 
-export const storage = new MemStorage();
+export const storage = new DatabaseStorage();
