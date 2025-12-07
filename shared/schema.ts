@@ -20,6 +20,8 @@ export const messageTypeEnum = pgEnum('message_type', ['user', 'ai', 'system']);
 export const workflowStatusEnum = pgEnum('workflow_status', ['draft', 'active', 'paused', 'archived']);
 export const workflowTriggerEnum = pgEnum('workflow_trigger', ['message_received', 'conversation_started', 'keyword_match', 'scheduled', 'manual']);
 export const subscriptionStatusEnum = pgEnum('subscription_status', ['incomplete', 'active', 'past_due', 'canceled', 'unpaid', 'trialing']);
+export const webhookStatusEnum = pgEnum('webhook_status', ['active', 'paused', 'disabled']);
+export const webhookDeliveryStatusEnum = pgEnum('webhook_delivery_status', ['pending', 'success', 'failed', 'retrying']);
 
 // Session storage table.
 // (IMPORTANT) This table is mandatory for Replit Auth, don't drop it.
@@ -169,6 +171,46 @@ export const subscriptions = pgTable("subscriptions", {
   index("IDX_subscription_stripe_customer").on(table.stripeCustomerId),
 ]);
 
+// Webhooks table
+export const webhooks = pgTable("webhooks", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id).notNull(),
+  name: varchar("name", { length: 255 }).notNull(),
+  url: text("url").notNull(),
+  secret: varchar("secret", { length: 255 }),
+  events: text("events").array().notNull(),
+  status: webhookStatusEnum("status").default('active').notNull(),
+  headers: jsonb("headers").default({}),
+  retryCount: integer("retry_count").default(3),
+  timeoutSeconds: integer("timeout_seconds").default(30),
+  createdBy: varchar("created_by").references(() => users.id),
+  lastTriggeredAt: timestamp("last_triggered_at"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("IDX_webhook_tenant").on(table.tenantId),
+  index("IDX_webhook_status").on(table.status),
+]);
+
+// Webhook deliveries table (logs)
+export const webhookDeliveries = pgTable("webhook_deliveries", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  webhookId: varchar("webhook_id").references(() => webhooks.id).notNull(),
+  eventType: varchar("event_type", { length: 100 }).notNull(),
+  payload: jsonb("payload").notNull(),
+  status: webhookDeliveryStatusEnum("status").default('pending').notNull(),
+  responseCode: integer("response_code"),
+  responseBody: text("response_body"),
+  errorMessage: text("error_message"),
+  attempts: integer("attempts").default(0),
+  nextRetryAt: timestamp("next_retry_at"),
+  completedAt: timestamp("completed_at"),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("IDX_webhook_delivery_webhook").on(table.webhookId),
+  index("IDX_webhook_delivery_status").on(table.status),
+]);
+
 // Relations
 export const usersRelations = relations(users, ({ one, many }) => ({
   tenant: one(tenants, {
@@ -225,6 +267,25 @@ export const workflowsRelations = relations(workflows, ({ one }) => ({
   }),
 }));
 
+export const webhooksRelations = relations(webhooks, ({ one, many }) => ({
+  tenant: one(tenants, {
+    fields: [webhooks.tenantId],
+    references: [tenants.id],
+  }),
+  creator: one(users, {
+    fields: [webhooks.createdBy],
+    references: [users.id],
+  }),
+  deliveries: many(webhookDeliveries),
+}));
+
+export const webhookDeliveriesRelations = relations(webhookDeliveries, ({ one }) => ({
+  webhook: one(webhooks, {
+    fields: [webhookDeliveries.webhookId],
+    references: [webhooks.id],
+  }),
+}));
+
 // Insert schemas
 export const insertUserSchema = createInsertSchema(users).omit({
   id: true,
@@ -273,6 +334,19 @@ export const insertSubscriptionSchema = createInsertSchema(subscriptions).omit({
   updatedAt: true,
 });
 
+export const insertWebhookSchema = createInsertSchema(webhooks).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+  lastTriggeredAt: true,
+});
+
+export const insertWebhookDeliverySchema = createInsertSchema(webhookDeliveries).omit({
+  id: true,
+  createdAt: true,
+  completedAt: true,
+});
+
 // Types
 export type UpsertUser = typeof users.$inferInsert;
 export type User = typeof users.$inferSelect;
@@ -300,3 +374,9 @@ export type AiMemory = typeof aiMemory.$inferSelect;
 
 export type Subscription = typeof subscriptions.$inferSelect;
 export type InsertSubscription = z.infer<typeof insertSubscriptionSchema>;
+
+export type Webhook = typeof webhooks.$inferSelect;
+export type InsertWebhook = z.infer<typeof insertWebhookSchema>;
+
+export type WebhookDelivery = typeof webhookDeliveries.$inferSelect;
+export type InsertWebhookDelivery = z.infer<typeof insertWebhookDeliverySchema>;

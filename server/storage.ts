@@ -8,6 +8,8 @@ import {
   analyticsEvents,
   aiMemory,
   subscriptions,
+  webhooks,
+  webhookDeliveries,
   type User,
   type UpsertUser,
   type Tenant,
@@ -24,6 +26,10 @@ import {
   type InsertAnalyticsEvent,
   type Subscription,
   type InsertSubscription,
+  type Webhook,
+  type InsertWebhook,
+  type WebhookDelivery,
+  type InsertWebhookDelivery,
 } from "@shared/schema";
 import { db } from "./db";
 import { eq, desc, and, sql, count } from "drizzle-orm";
@@ -99,6 +105,20 @@ export interface IStorage {
   createSubscription(subscription: InsertSubscription): Promise<Subscription>;
   updateSubscription(tenantId: string, data: Partial<Subscription>): Promise<Subscription | undefined>;
   updateSubscriptionByStripeId(stripeSubscriptionId: string, data: Partial<Subscription>): Promise<Subscription | undefined>;
+
+  // Webhook operations
+  getWebhook(id: string): Promise<Webhook | undefined>;
+  getWebhooksByTenant(tenantId: string): Promise<Webhook[]>;
+  getWebhooksByUser(userId: string): Promise<Webhook[]>;
+  createWebhook(webhook: InsertWebhook): Promise<Webhook>;
+  updateWebhook(id: string, data: Partial<Webhook>): Promise<Webhook | undefined>;
+  deleteWebhook(id: string): Promise<void>;
+
+  // Webhook Delivery operations
+  getWebhookDelivery(id: string): Promise<WebhookDelivery | undefined>;
+  getWebhookDeliveriesByWebhook(webhookId: string, limit?: number): Promise<WebhookDelivery[]>;
+  createWebhookDelivery(delivery: InsertWebhookDelivery): Promise<WebhookDelivery>;
+  updateWebhookDelivery(id: string, data: Partial<WebhookDelivery>): Promise<WebhookDelivery | undefined>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -447,6 +467,72 @@ export class DatabaseStorage implements IStorage {
       .where(eq(subscriptions.stripeSubscriptionId, stripeSubscriptionId))
       .returning();
     return subscription;
+  }
+
+  // Webhook operations
+  async getWebhook(id: string): Promise<Webhook | undefined> {
+    const [webhook] = await db.select().from(webhooks).where(eq(webhooks.id, id));
+    return webhook;
+  }
+
+  async getWebhooksByTenant(tenantId: string): Promise<Webhook[]> {
+    return db.select().from(webhooks)
+      .where(eq(webhooks.tenantId, tenantId))
+      .orderBy(desc(webhooks.createdAt));
+  }
+
+  async getWebhooksByUser(userId: string): Promise<Webhook[]> {
+    const user = await this.getUser(userId);
+    if (!user?.tenantId) {
+      return [];
+    }
+    return this.getWebhooksByTenant(user.tenantId);
+  }
+
+  async createWebhook(webhook: InsertWebhook): Promise<Webhook> {
+    const [newWebhook] = await db.insert(webhooks).values(webhook).returning();
+    return newWebhook;
+  }
+
+  async updateWebhook(id: string, data: Partial<Webhook>): Promise<Webhook | undefined> {
+    const [webhook] = await db
+      .update(webhooks)
+      .set({ ...data, updatedAt: new Date() })
+      .where(eq(webhooks.id, id))
+      .returning();
+    return webhook;
+  }
+
+  async deleteWebhook(id: string): Promise<void> {
+    await db.delete(webhookDeliveries).where(eq(webhookDeliveries.webhookId, id));
+    await db.delete(webhooks).where(eq(webhooks.id, id));
+  }
+
+  // Webhook Delivery operations
+  async getWebhookDelivery(id: string): Promise<WebhookDelivery | undefined> {
+    const [delivery] = await db.select().from(webhookDeliveries).where(eq(webhookDeliveries.id, id));
+    return delivery;
+  }
+
+  async getWebhookDeliveriesByWebhook(webhookId: string, limit = 50): Promise<WebhookDelivery[]> {
+    return db.select().from(webhookDeliveries)
+      .where(eq(webhookDeliveries.webhookId, webhookId))
+      .orderBy(desc(webhookDeliveries.createdAt))
+      .limit(limit);
+  }
+
+  async createWebhookDelivery(delivery: InsertWebhookDelivery): Promise<WebhookDelivery> {
+    const [newDelivery] = await db.insert(webhookDeliveries).values(delivery).returning();
+    return newDelivery;
+  }
+
+  async updateWebhookDelivery(id: string, data: Partial<WebhookDelivery>): Promise<WebhookDelivery | undefined> {
+    const [delivery] = await db
+      .update(webhookDeliveries)
+      .set(data)
+      .where(eq(webhookDeliveries.id, id))
+      .returning();
+    return delivery;
   }
 }
 

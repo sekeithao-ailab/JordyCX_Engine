@@ -6,7 +6,8 @@ import { setupAuth, isAuthenticated } from "./replitAuth";
 import { 
   insertConversationSchema, 
   insertMessageSchema, 
-  insertWorkflowSchema 
+  insertWorkflowSchema,
+  insertWebhookSchema,
 } from "@shared/schema";
 import { z } from "zod";
 import OpenAI from "openai";
@@ -735,6 +736,241 @@ export async function registerRoutes(
     } catch (error) {
       console.error("Webhook error:", error);
       res.status(400).json({ message: "Webhook processing failed" });
+    }
+  });
+
+  // ============================================
+  // WEBHOOK MANAGEMENT ROUTES
+  // ============================================
+
+  // List available webhook event types
+  app.get("/api/webhooks/event-types", isAuthenticated, async (req, res) => {
+    const eventTypes = [
+      { id: 'conversation.created', name: 'Conversation Created', description: 'Triggered when a new conversation starts' },
+      { id: 'conversation.updated', name: 'Conversation Updated', description: 'Triggered when a conversation is modified' },
+      { id: 'conversation.closed', name: 'Conversation Closed', description: 'Triggered when a conversation is closed' },
+      { id: 'message.received', name: 'Message Received', description: 'Triggered when a new message is received' },
+      { id: 'message.sent', name: 'Message Sent', description: 'Triggered when a message is sent by AI or agent' },
+      { id: 'workflow.executed', name: 'Workflow Executed', description: 'Triggered when a workflow completes execution' },
+      { id: 'workflow.failed', name: 'Workflow Failed', description: 'Triggered when a workflow execution fails' },
+      { id: 'user.created', name: 'User Created', description: 'Triggered when a new user is created' },
+      { id: 'contact.created', name: 'Contact Created', description: 'Triggered when a new contact is identified' },
+      { id: 'tag.added', name: 'Tag Added', description: 'Triggered when a tag is added to a conversation' },
+    ];
+    res.json(eventTypes);
+  });
+
+  // List webhooks for current user's tenant
+  app.get("/api/webhooks", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const webhooks = await storage.getWebhooksByUser(userId);
+      res.json(webhooks);
+    } catch (error) {
+      console.error("Error fetching webhooks:", error);
+      res.status(500).json({ message: "Failed to fetch webhooks" });
+    }
+  });
+
+  // Get single webhook with delivery history
+  app.get("/api/webhooks/:id", isAuthenticated, async (req: any, res) => {
+    try {
+      const webhook = await storage.getWebhook(req.params.id);
+      if (!webhook) {
+        return res.status(404).json({ message: "Webhook not found" });
+      }
+      
+      const deliveries = await storage.getWebhookDeliveriesByWebhook(req.params.id, 50);
+      res.json({ ...webhook, deliveries });
+    } catch (error) {
+      console.error("Error fetching webhook:", error);
+      res.status(500).json({ message: "Failed to fetch webhook" });
+    }
+  });
+
+  // Create webhook
+  app.post("/api/webhooks", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const tenantId = await storage.ensureUserHasTenant(userId);
+      
+      const webhookData = insertWebhookSchema.parse({
+        ...req.body,
+        tenantId,
+        createdBy: userId,
+      });
+      
+      // Generate a secret for webhook signature verification
+      const crypto = await import('crypto');
+      const secret = crypto.randomBytes(32).toString('hex');
+      
+      const webhook = await storage.createWebhook({
+        ...webhookData,
+        secret,
+      });
+      
+      res.status(201).json(webhook);
+    } catch (error) {
+      console.error("Error creating webhook:", error);
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid webhook data", errors: error.errors });
+      }
+      res.status(500).json({ message: "Failed to create webhook" });
+    }
+  });
+
+  // Update webhook
+  app.patch("/api/webhooks/:id", isAuthenticated, async (req: any, res) => {
+    try {
+      const { name, url, events, status, headers, retryCount, timeoutSeconds } = req.body;
+      const webhook = await storage.updateWebhook(req.params.id, {
+        name,
+        url,
+        events,
+        status,
+        headers,
+        retryCount,
+        timeoutSeconds,
+      });
+      
+      if (!webhook) {
+        return res.status(404).json({ message: "Webhook not found" });
+      }
+      
+      res.json(webhook);
+    } catch (error) {
+      console.error("Error updating webhook:", error);
+      res.status(500).json({ message: "Failed to update webhook" });
+    }
+  });
+
+  // Delete webhook
+  app.delete("/api/webhooks/:id", isAuthenticated, async (req: any, res) => {
+    try {
+      await storage.deleteWebhook(req.params.id);
+      res.status(204).send();
+    } catch (error) {
+      console.error("Error deleting webhook:", error);
+      res.status(500).json({ message: "Failed to delete webhook" });
+    }
+  });
+
+  // Test webhook (sends a test payload)
+  app.post("/api/webhooks/:id/test", isAuthenticated, async (req: any, res) => {
+    try {
+      const webhook = await storage.getWebhook(req.params.id);
+      if (!webhook) {
+        return res.status(404).json({ message: "Webhook not found" });
+      }
+      
+      const testPayload = {
+        event: 'webhook.test',
+        timestamp: new Date().toISOString(),
+        data: {
+          message: 'This is a test webhook delivery',
+          webhook_id: webhook.id,
+        },
+      };
+      
+      // Create delivery record
+      const delivery = await storage.createWebhookDelivery({
+        webhookId: webhook.id,
+        eventType: 'webhook.test',
+        payload: testPayload,
+        status: 'pending',
+        attempts: 0,
+      });
+      
+      // Attempt to send the webhook
+      try {
+        const crypto = await import('crypto');
+        const signature = crypto
+          .createHmac('sha256', webhook.secret || '')
+          .update(JSON.stringify(testPayload))
+          .digest('hex');
+        
+        const response = await fetch(webhook.url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Webhook-Signature': signature,
+            'X-Webhook-Event': 'webhook.test',
+            ...(webhook.headers as Record<string, string> || {}),
+          },
+          body: JSON.stringify(testPayload),
+          signal: AbortSignal.timeout((webhook.timeoutSeconds || 30) * 1000),
+        });
+        
+        const responseBody = await response.text().catch(() => '');
+        
+        await storage.updateWebhookDelivery(delivery.id, {
+          status: response.ok ? 'success' : 'failed',
+          responseCode: response.status,
+          responseBody: responseBody.substring(0, 1000),
+          attempts: 1,
+          completedAt: new Date(),
+        });
+        
+        await storage.updateWebhook(webhook.id, {
+          lastTriggeredAt: new Date(),
+        });
+        
+        res.json({
+          success: response.ok,
+          statusCode: response.status,
+          deliveryId: delivery.id,
+        });
+      } catch (error: any) {
+        await storage.updateWebhookDelivery(delivery.id, {
+          status: 'failed',
+          errorMessage: error.message,
+          attempts: 1,
+          completedAt: new Date(),
+        });
+        
+        res.json({
+          success: false,
+          error: error.message,
+          deliveryId: delivery.id,
+        });
+      }
+    } catch (error) {
+      console.error("Error testing webhook:", error);
+      res.status(500).json({ message: "Failed to test webhook" });
+    }
+  });
+
+  // Regenerate webhook secret
+  app.post("/api/webhooks/:id/regenerate-secret", isAuthenticated, async (req: any, res) => {
+    try {
+      const webhook = await storage.getWebhook(req.params.id);
+      if (!webhook) {
+        return res.status(404).json({ message: "Webhook not found" });
+      }
+      
+      const crypto = await import('crypto');
+      const newSecret = crypto.randomBytes(32).toString('hex');
+      
+      const updated = await storage.updateWebhook(req.params.id, {
+        secret: newSecret,
+      });
+      
+      res.json({ secret: newSecret });
+    } catch (error) {
+      console.error("Error regenerating webhook secret:", error);
+      res.status(500).json({ message: "Failed to regenerate secret" });
+    }
+  });
+
+  // Get webhook deliveries
+  app.get("/api/webhooks/:id/deliveries", isAuthenticated, async (req: any, res) => {
+    try {
+      const limit = parseInt(req.query.limit as string) || 50;
+      const deliveries = await storage.getWebhookDeliveriesByWebhook(req.params.id, limit);
+      res.json(deliveries);
+    } catch (error) {
+      console.error("Error fetching webhook deliveries:", error);
+      res.status(500).json({ message: "Failed to fetch deliveries" });
     }
   });
 

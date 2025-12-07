@@ -29,7 +29,8 @@ import {
   Zap,
   ChevronUp,
   LogOut,
-  User as UserIcon
+  User as UserIcon,
+  Webhook
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 
@@ -57,6 +58,11 @@ const mainNavItems = [
 ];
 
 const settingsNavItems = [
+  {
+    title: "Webhooks",
+    url: "/webhooks",
+    icon: Webhook,
+  },
   {
     title: "Account",
     url: "/account",
