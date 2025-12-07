@@ -360,37 +360,81 @@ export async function registerRoutes(
     try {
       const range = req.query.range || '7d';
       
-      // Generate sample analytics data
+      // Calculate days based on range
+      let days = 7;
+      if (range === '24h') days = 1;
+      else if (range === '7d') days = 7;
+      else if (range === '30d') days = 30;
+      else if (range === '90d') days = 90;
+      
+      // Generate sample analytics data with more detail
+      const baseConversations = days === 1 ? 24 : days <= 7 ? 156 : days <= 30 ? 580 : 1720;
+      const baseResponseTimeSeconds = 95; // ~1.5 min
+      
       const analyticsData = {
-        totalConversations: 156,
-        conversationsTrend: 12,
-        avgResponseTime: "< 2 min",
-        responseTrend: -15,
-        activeUsers: 48,
-        usersTrend: 8,
-        workflowExecutions: 892,
-        workflowTrend: 24,
-        satisfactionRate: 92,
+        totalConversations: baseConversations + Math.floor(Math.random() * 20),
+        conversationsTrend: Math.floor(Math.random() * 30) - 10,
+        avgResponseTime: "1m 35s",
+        avgResponseTimeSeconds: baseResponseTimeSeconds,
+        responseTrend: -Math.floor(Math.random() * 20),
+        activeUsers: Math.floor(baseConversations * 0.3) + Math.floor(Math.random() * 10),
+        usersTrend: Math.floor(Math.random() * 20) - 5,
+        workflowExecutions: Math.floor(baseConversations * 5.7) + Math.floor(Math.random() * 50),
+        workflowTrend: Math.floor(Math.random() * 30),
+        satisfactionRate: 87 + Math.floor(Math.random() * 10),
+        
         channelBreakdown: [
-          { channel: 'web', count: 89, percentage: 57 },
-          { channel: 'email', count: 42, percentage: 27 },
-          { channel: 'messenger', count: 18, percentage: 12 },
-          { channel: 'whatsapp', count: 7, percentage: 4 },
+          { channel: 'web', count: Math.floor(baseConversations * 0.57), percentage: 57 },
+          { channel: 'email', count: Math.floor(baseConversations * 0.27), percentage: 27 },
+          { channel: 'messenger', count: Math.floor(baseConversations * 0.12), percentage: 12 },
+          { channel: 'whatsapp', count: Math.floor(baseConversations * 0.04), percentage: 4 },
         ],
-        dailyConversations: Array.from({ length: 7 }, (_, i) => {
+        
+        dailyConversations: Array.from({ length: Math.min(days, 30) }, (_, i) => {
           const date = new Date();
-          date.setDate(date.getDate() - (6 - i));
+          date.setDate(date.getDate() - (Math.min(days, 30) - 1 - i));
+          const baseCount = days === 1 ? 10 : 15;
+          const variance = days === 1 ? 8 : 12;
+          const count = baseCount + Math.floor(Math.random() * variance);
           return {
             date: date.toISOString().split('T')[0],
-            count: Math.floor(Math.random() * 30) + 10,
+            count,
+            aiResponses: Math.floor(count * (0.6 + Math.random() * 0.3)),
+            resolved: Math.floor(count * (0.7 + Math.random() * 0.25)),
           };
         }),
+        
+        hourlyDistribution: Array.from({ length: 24 }, (_, hour) => {
+          // Simulate typical business hour patterns
+          let baseCount = 5;
+          if (hour >= 9 && hour <= 17) baseCount = 15 + Math.floor(Math.random() * 10);
+          else if (hour >= 18 && hour <= 21) baseCount = 8 + Math.floor(Math.random() * 5);
+          else baseCount = 2 + Math.floor(Math.random() * 3);
+          return { hour, count: baseCount };
+        }),
+        
+        responseTimeHistory: Array.from({ length: Math.min(days, 30) }, (_, i) => {
+          const date = new Date();
+          date.setDate(date.getDate() - (Math.min(days, 30) - 1 - i));
+          return {
+            date: date.toISOString().split('T')[0],
+            avgTime: 60 + Math.floor(Math.random() * 120), // 1-3 minutes in seconds
+          };
+        }),
+        
         topWorkflows: [
-          { name: 'Welcome Message', executions: 234 },
-          { name: 'Auto-Response', executions: 187 },
-          { name: 'FAQ Handler', executions: 156 },
-          { name: 'Escalation Trigger', executions: 89 },
-          { name: 'Follow-up Reminder', executions: 67 },
+          { name: 'Welcome Message', executions: 234 + Math.floor(Math.random() * 50), successRate: 98 },
+          { name: 'Auto-Response', executions: 187 + Math.floor(Math.random() * 40), successRate: 95 },
+          { name: 'FAQ Handler', executions: 156 + Math.floor(Math.random() * 30), successRate: 92 },
+          { name: 'Escalation Trigger', executions: 89 + Math.floor(Math.random() * 20), successRate: 100 },
+          { name: 'Follow-up Reminder', executions: 67 + Math.floor(Math.random() * 15), successRate: 88 },
+        ],
+        
+        resolutionStats: [
+          { status: 'Resolved', count: Math.floor(baseConversations * 0.72) },
+          { status: 'Pending', count: Math.floor(baseConversations * 0.18) },
+          { status: 'Escalated', count: Math.floor(baseConversations * 0.07) },
+          { status: 'Closed', count: Math.floor(baseConversations * 0.03) },
         ],
       };
       
