@@ -7,6 +7,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
+import { Separator } from "@/components/ui/separator";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog,
   DialogContent,
@@ -44,6 +46,9 @@ import {
   Loader2,
   AlertCircle,
   CheckCircle2,
+  Settings,
+  ArrowLeft,
+  Save,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -52,6 +57,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { WorkflowBuilder, type WorkflowStep } from "@/components/workflow-builder";
 import type { Workflow, WorkflowTemplate } from "@shared/schema";
 
 const triggerIcons: Record<string, React.ReactNode> = {
@@ -193,6 +199,13 @@ export default function Workflows() {
   const [searchQuery, setSearchQuery] = useState("");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [editingWorkflow, setEditingWorkflow] = useState<Workflow | null>(null);
+  const [isEditOpen, setIsEditOpen] = useState(false);
+  const [editFormData, setEditFormData] = useState({
+    name: "",
+    description: "",
+    trigger: "message_received",
+    steps: [] as WorkflowStep[],
+  });
   const [formData, setFormData] = useState({
     name: "",
     description: "",
@@ -327,6 +340,35 @@ export default function Workflows() {
       trigger: template.trigger,
     });
     setIsCreateOpen(true);
+  };
+
+  const handleOpenEdit = (workflow: Workflow) => {
+    setEditingWorkflow(workflow);
+    setEditFormData({
+      name: workflow.name,
+      description: workflow.description || "",
+      trigger: workflow.trigger,
+      steps: (workflow.steps as WorkflowStep[]) || [],
+    });
+    setIsEditOpen(true);
+  };
+
+  const handleSaveWorkflow = () => {
+    if (!editingWorkflow) return;
+    updateWorkflowMutation.mutate({
+      id: editingWorkflow.id,
+      data: {
+        name: editFormData.name,
+        description: editFormData.description,
+        trigger: editFormData.trigger as Workflow['trigger'],
+        steps: editFormData.steps,
+      },
+    }, {
+      onSuccess: () => {
+        setIsEditOpen(false);
+        setEditingWorkflow(null);
+      },
+    });
   };
 
   return (
@@ -499,7 +541,7 @@ export default function Workflows() {
               <WorkflowCard
                 key={workflow.id}
                 workflow={workflow}
-                onEdit={() => setEditingWorkflow(workflow)}
+                onEdit={() => handleOpenEdit(workflow)}
                 onDelete={() => deleteWorkflowMutation.mutate(workflow.id)}
                 onToggle={() => handleToggleWorkflow(workflow)}
               />
@@ -521,6 +563,110 @@ export default function Workflows() {
           )}
         </div>
       </div>
+
+      {/* Edit Workflow Dialog */}
+      <Dialog open={isEditOpen} onOpenChange={(open) => { setIsEditOpen(open); if (!open) setEditingWorkflow(null); }}>
+        <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Edit className="h-5 w-5" />
+              Edit Workflow
+            </DialogTitle>
+            <DialogDescription>
+              Configure your workflow trigger, steps, and actions.
+            </DialogDescription>
+          </DialogHeader>
+          
+          <Tabs defaultValue="settings" className="mt-4">
+            <TabsList className="grid w-full grid-cols-2">
+              <TabsTrigger value="settings" data-testid="tab-workflow-settings">
+                <Settings className="mr-2 h-4 w-4" />
+                Settings
+              </TabsTrigger>
+              <TabsTrigger value="steps" data-testid="tab-workflow-steps">
+                <Zap className="mr-2 h-4 w-4" />
+                Steps
+              </TabsTrigger>
+            </TabsList>
+            
+            <TabsContent value="settings" className="space-y-4 pt-4">
+              <div className="space-y-2">
+                <Label htmlFor="edit-name">Workflow Name</Label>
+                <Input
+                  id="edit-name"
+                  value={editFormData.name}
+                  onChange={(e) => setEditFormData({ ...editFormData, name: e.target.value })}
+                  placeholder="Enter workflow name"
+                  data-testid="input-edit-workflow-name"
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="edit-description">Description</Label>
+                <Textarea
+                  id="edit-description"
+                  value={editFormData.description}
+                  onChange={(e) => setEditFormData({ ...editFormData, description: e.target.value })}
+                  placeholder="Describe what this workflow does"
+                  data-testid="input-edit-workflow-description"
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="edit-trigger">Trigger</Label>
+                <Select
+                  value={editFormData.trigger}
+                  onValueChange={(value) => setEditFormData({ ...editFormData, trigger: value })}
+                >
+                  <SelectTrigger data-testid="select-edit-workflow-trigger">
+                    <SelectValue placeholder="Select a trigger" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="message_received">Message Received</SelectItem>
+                    <SelectItem value="conversation_started">Conversation Started</SelectItem>
+                    <SelectItem value="keyword_match">Keyword Match</SelectItem>
+                    <SelectItem value="scheduled">Scheduled</SelectItem>
+                    <SelectItem value="manual">Manual Trigger</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <Separator />
+              <div className="flex items-center gap-2 p-3 bg-muted/50 rounded-lg">
+                <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary/10">
+                  {triggerIcons[editFormData.trigger]}
+                </div>
+                <div>
+                  <p className="font-medium text-sm">{triggerLabels[editFormData.trigger]}</p>
+                  <p className="text-xs text-muted-foreground">This workflow will run when this trigger fires</p>
+                </div>
+              </div>
+            </TabsContent>
+            
+            <TabsContent value="steps" className="pt-4">
+              <WorkflowBuilder
+                steps={editFormData.steps}
+                onStepsChange={(steps) => setEditFormData({ ...editFormData, steps })}
+              />
+            </TabsContent>
+          </Tabs>
+          
+          <DialogFooter className="mt-6">
+            <Button variant="outline" onClick={() => setIsEditOpen(false)}>
+              Cancel
+            </Button>
+            <Button 
+              onClick={handleSaveWorkflow}
+              disabled={updateWorkflowMutation.isPending}
+              data-testid="button-save-workflow"
+            >
+              {updateWorkflowMutation.isPending ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              ) : (
+                <Save className="mr-2 h-4 w-4" />
+              )}
+              Save Changes
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
