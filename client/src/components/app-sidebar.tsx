@@ -30,7 +30,8 @@ import {
   ChevronUp,
   LogOut,
   User as UserIcon,
-  Webhook
+  Webhook,
+  Radio
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 
@@ -58,6 +59,11 @@ const mainNavItems = [
 ];
 
 const settingsNavItems = [
+  {
+    title: "Channels",
+    url: "/channels",
+    icon: Radio,
+  },
   {
     title: "Webhooks",
     url: "/webhooks",

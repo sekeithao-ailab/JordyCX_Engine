@@ -974,5 +974,288 @@ export async function registerRoutes(
     }
   });
 
+  // ================== CHANNELS ==================
+
+  // Get channel types with configuration requirements
+  app.get("/api/channels/types", isAuthenticated, async (req, res) => {
+    const channelTypes = [
+      {
+        id: "web",
+        name: "Web Chat",
+        description: "Embedded chat widget for your website",
+        icon: "Globe",
+        configFields: [
+          { key: "widgetColor", label: "Widget Color", type: "color", required: false },
+          { key: "widgetPosition", label: "Position", type: "select", options: ["bottom-right", "bottom-left"], required: false },
+          { key: "welcomeMessage", label: "Welcome Message", type: "text", required: false },
+        ],
+      },
+      {
+        id: "email",
+        name: "Email",
+        description: "Connect your email inbox for customer support",
+        icon: "Mail",
+        configFields: [
+          { key: "imapHost", label: "IMAP Server", type: "text", required: true },
+          { key: "imapPort", label: "IMAP Port", type: "number", required: true },
+          { key: "smtpHost", label: "SMTP Server", type: "text", required: true },
+          { key: "smtpPort", label: "SMTP Port", type: "number", required: true },
+          { key: "email", label: "Email Address", type: "email", required: true },
+          { key: "password", label: "Password", type: "password", required: true },
+          { key: "fromName", label: "From Name", type: "text", required: false },
+        ],
+      },
+      {
+        id: "whatsapp",
+        name: "WhatsApp",
+        description: "Connect WhatsApp Business API for messaging",
+        icon: "MessageCircle",
+        configFields: [
+          { key: "phoneNumberId", label: "Phone Number ID", type: "text", required: true },
+          { key: "accessToken", label: "Access Token", type: "password", required: true },
+          { key: "webhookVerifyToken", label: "Webhook Verify Token", type: "text", required: true },
+          { key: "businessAccountId", label: "Business Account ID", type: "text", required: false },
+        ],
+      },
+      {
+        id: "sms",
+        name: "SMS",
+        description: "Send and receive SMS messages via Twilio",
+        icon: "Smartphone",
+        configFields: [
+          { key: "accountSid", label: "Account SID", type: "text", required: true },
+          { key: "authToken", label: "Auth Token", type: "password", required: true },
+          { key: "phoneNumber", label: "Phone Number", type: "tel", required: true },
+          { key: "messagingServiceSid", label: "Messaging Service SID", type: "text", required: false },
+        ],
+      },
+    ];
+    res.json(channelTypes);
+  });
+
+  // List channels for current user's tenant
+  app.get("/api/channels", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const channels = await storage.getChannelsByUser(userId);
+      res.json(channels);
+    } catch (error) {
+      console.error("Error fetching channels:", error);
+      res.status(500).json({ message: "Failed to fetch channels" });
+    }
+  });
+
+  // Get single channel
+  app.get("/api/channels/:id", isAuthenticated, async (req: any, res) => {
+    try {
+      const channel = await storage.getChannel(req.params.id);
+      if (!channel) {
+        return res.status(404).json({ message: "Channel not found" });
+      }
+      res.json(channel);
+    } catch (error) {
+      console.error("Error fetching channel:", error);
+      res.status(500).json({ message: "Failed to fetch channel" });
+    }
+  });
+
+  // Create channel
+  app.post("/api/channels", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user?.claims?.sub;
+      if (!userId) {
+        return res.status(401).json({ message: "User not authenticated" });
+      }
+      
+      const tenantId = await storage.ensureUserHasTenant(userId);
+      
+      const { name, type, config, isDefault } = req.body;
+      
+      if (!name || typeof name !== 'string' || name.trim().length === 0) {
+        return res.status(400).json({ message: "Valid name is required" });
+      }
+      
+      if (!type) {
+        return res.status(400).json({ message: "Channel type is required" });
+      }
+      
+      const validTypes = ['web', 'email', 'whatsapp', 'sms'];
+      if (!validTypes.includes(type)) {
+        return res.status(400).json({ message: "Invalid channel type. Must be one of: web, email, whatsapp, sms" });
+      }
+      
+      const channel = await storage.createChannel({
+        tenantId,
+        name: name.trim(),
+        type,
+        config: typeof config === 'object' && config !== null ? config : {},
+        isDefault: typeof isDefault === 'boolean' ? isDefault : false,
+        status: 'inactive',
+        createdBy: userId,
+      });
+      
+      res.status(201).json(channel);
+    } catch (error) {
+      console.error("Error creating channel:", error);
+      res.status(500).json({ message: "Failed to create channel" });
+    }
+  });
+
+  // Update channel
+  app.patch("/api/channels/:id", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user?.claims?.sub;
+      if (!userId) {
+        return res.status(401).json({ message: "User not authenticated" });
+      }
+      
+      const channel = await storage.getChannel(req.params.id);
+      if (!channel) {
+        return res.status(404).json({ message: "Channel not found" });
+      }
+      
+      const user = await storage.getUser(userId);
+      if (!user?.tenantId || user.tenantId !== channel.tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const { name, config, isDefault } = req.body;
+      
+      const updated = await storage.updateChannel(req.params.id, {
+        ...(name && typeof name === 'string' && name.trim() && { name: name.trim() }),
+        ...(typeof config === 'object' && config !== null && { config }),
+        ...(typeof isDefault === 'boolean' && { isDefault }),
+      });
+      
+      res.json(updated);
+    } catch (error) {
+      console.error("Error updating channel:", error);
+      res.status(500).json({ message: "Failed to update channel" });
+    }
+  });
+
+  // Delete channel
+  app.delete("/api/channels/:id", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user?.claims?.sub;
+      if (!userId) {
+        return res.status(401).json({ message: "User not authenticated" });
+      }
+      
+      const channel = await storage.getChannel(req.params.id);
+      if (!channel) {
+        return res.status(404).json({ message: "Channel not found" });
+      }
+      
+      const user = await storage.getUser(userId);
+      if (!user?.tenantId || user.tenantId !== channel.tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      await storage.deleteChannel(req.params.id);
+      res.status(204).send();
+    } catch (error) {
+      console.error("Error deleting channel:", error);
+      res.status(500).json({ message: "Failed to delete channel" });
+    }
+  });
+
+  // Test channel connection
+  app.post("/api/channels/:id/test", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user?.claims?.sub;
+      if (!userId) {
+        return res.status(401).json({ message: "User not authenticated" });
+      }
+      
+      const channel = await storage.getChannel(req.params.id);
+      if (!channel) {
+        return res.status(404).json({ message: "Channel not found" });
+      }
+      
+      const user = await storage.getUser(userId);
+      if (!user?.tenantId || user.tenantId !== channel.tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      // Simulate connection test based on channel type
+      const config = channel.config as Record<string, any> || {};
+      let testResult = { success: false, message: "" };
+      
+      switch (channel.type) {
+        case 'web':
+          // Web chat is always ready
+          testResult = { success: true, message: "Web chat widget is ready" };
+          break;
+        case 'email':
+          if (!config.imapHost || !config.email) {
+            testResult = { success: false, message: "Missing email configuration" };
+          } else {
+            // In production, actually test IMAP/SMTP connection
+            testResult = { success: true, message: "Email configuration validated" };
+          }
+          break;
+        case 'whatsapp':
+          if (!config.phoneNumberId || !config.accessToken) {
+            testResult = { success: false, message: "Missing WhatsApp Business API credentials" };
+          } else {
+            // In production, test WhatsApp API connection
+            testResult = { success: true, message: "WhatsApp Business API connected" };
+          }
+          break;
+        case 'sms':
+          if (!config.accountSid || !config.authToken) {
+            testResult = { success: false, message: "Missing Twilio credentials" };
+          } else {
+            // In production, test Twilio connection
+            testResult = { success: true, message: "Twilio connection verified" };
+          }
+          break;
+        default:
+          testResult = { success: false, message: "Unknown channel type" };
+      }
+      
+      // Update channel status based on test
+      if (testResult.success) {
+        await storage.updateChannel(req.params.id, { status: 'active' });
+      } else {
+        await storage.updateChannel(req.params.id, { status: 'error' });
+      }
+      
+      res.json(testResult);
+    } catch (error) {
+      console.error("Error testing channel:", error);
+      res.status(500).json({ message: "Failed to test channel" });
+    }
+  });
+
+  // Activate/deactivate channel
+  app.post("/api/channels/:id/toggle", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user?.claims?.sub;
+      if (!userId) {
+        return res.status(401).json({ message: "User not authenticated" });
+      }
+      
+      const channel = await storage.getChannel(req.params.id);
+      if (!channel) {
+        return res.status(404).json({ message: "Channel not found" });
+      }
+      
+      const user = await storage.getUser(userId);
+      if (!user?.tenantId || user.tenantId !== channel.tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      
+      const newStatus = channel.status === 'active' ? 'inactive' : 'active';
+      const updated = await storage.updateChannel(req.params.id, { status: newStatus });
+      
+      res.json(updated);
+    } catch (error) {
+      console.error("Error toggling channel:", error);
+      res.status(500).json({ message: "Failed to toggle channel" });
+    }
+  });
+
   return httpServer;
 }

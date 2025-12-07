@@ -10,6 +10,7 @@ import {
   subscriptions,
   webhooks,
   webhookDeliveries,
+  channels,
   type User,
   type UpsertUser,
   type Tenant,
@@ -30,6 +31,8 @@ import {
   type InsertWebhook,
   type WebhookDelivery,
   type InsertWebhookDelivery,
+  type Channel,
+  type InsertChannel,
 } from "@shared/schema";
 import { db } from "./db";
 import { eq, desc, and, sql, count } from "drizzle-orm";
@@ -119,6 +122,15 @@ export interface IStorage {
   getWebhookDeliveriesByWebhook(webhookId: string, limit?: number): Promise<WebhookDelivery[]>;
   createWebhookDelivery(delivery: InsertWebhookDelivery): Promise<WebhookDelivery>;
   updateWebhookDelivery(id: string, data: Partial<WebhookDelivery>): Promise<WebhookDelivery | undefined>;
+
+  // Channel operations
+  getChannel(id: string): Promise<Channel | undefined>;
+  getChannelsByTenant(tenantId: string): Promise<Channel[]>;
+  getChannelsByUser(userId: string): Promise<Channel[]>;
+  getChannelsByType(tenantId: string, type: string): Promise<Channel[]>;
+  createChannel(channel: InsertChannel): Promise<Channel>;
+  updateChannel(id: string, data: Partial<Channel>): Promise<Channel | undefined>;
+  deleteChannel(id: string): Promise<void>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -162,10 +174,13 @@ export class DatabaseStorage implements IStorage {
       return user.tenantId;
     }
 
+    // Generate a safe slug prefix
+    const slugPrefix = userId ? userId.substring(0, 8) : Math.random().toString(36).substring(2, 10);
+
     // Create a personal tenant for the user
     const tenant = await db.insert(tenants).values({
       name: user?.email ? `${user.email.split('@')[0]}'s Workspace` : 'My Workspace',
-      slug: `workspace-${userId.substring(0, 8)}-${Date.now()}`,
+      slug: `workspace-${slugPrefix}-${Date.now()}`,
       ownerId: userId,
       plan: 'free',
       isActive: true,
@@ -533,6 +548,50 @@ export class DatabaseStorage implements IStorage {
       .where(eq(webhookDeliveries.id, id))
       .returning();
     return delivery;
+  }
+
+  // Channel operations
+  async getChannel(id: string): Promise<Channel | undefined> {
+    const [channel] = await db.select().from(channels).where(eq(channels.id, id));
+    return channel;
+  }
+
+  async getChannelsByTenant(tenantId: string): Promise<Channel[]> {
+    return db.select().from(channels)
+      .where(eq(channels.tenantId, tenantId))
+      .orderBy(desc(channels.createdAt));
+  }
+
+  async getChannelsByUser(userId: string): Promise<Channel[]> {
+    const user = await this.getUser(userId);
+    if (!user?.tenantId) {
+      return [];
+    }
+    return this.getChannelsByTenant(user.tenantId);
+  }
+
+  async getChannelsByType(tenantId: string, type: string): Promise<Channel[]> {
+    return db.select().from(channels)
+      .where(and(eq(channels.tenantId, tenantId), eq(channels.type, type as any)))
+      .orderBy(desc(channels.createdAt));
+  }
+
+  async createChannel(channel: InsertChannel): Promise<Channel> {
+    const [newChannel] = await db.insert(channels).values(channel).returning();
+    return newChannel;
+  }
+
+  async updateChannel(id: string, data: Partial<Channel>): Promise<Channel | undefined> {
+    const [channel] = await db
+      .update(channels)
+      .set({ ...data, updatedAt: new Date() })
+      .where(eq(channels.id, id))
+      .returning();
+    return channel;
+  }
+
+  async deleteChannel(id: string): Promise<void> {
+    await db.delete(channels).where(eq(channels.id, id));
   }
 }
 

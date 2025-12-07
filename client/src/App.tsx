@@ -18,6 +18,7 @@ import Conversations from "@/pages/conversations";
 import Workflows from "@/pages/workflows";
 import Analytics from "@/pages/analytics";
 import Webhooks from "@/pages/webhooks";
+import Channels from "@/pages/channels";
 import Account from "@/pages/account";
 import Admin from "@/pages/admin";
 
@@ -65,6 +66,7 @@ function AuthenticatedRoutes() {
         <Route path="/workflows" component={Workflows} />
         <Route path="/analytics" component={Analytics} />
         <Route path="/webhooks" component={Webhooks} />
+        <Route path="/channels" component={Channels} />
         <Route path="/account" component={Account} />
         <Route path="/admin" component={Admin} />
         <Route component={NotFound} />

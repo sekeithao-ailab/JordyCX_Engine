@@ -22,6 +22,8 @@ export const workflowTriggerEnum = pgEnum('workflow_trigger', ['message_received
 export const subscriptionStatusEnum = pgEnum('subscription_status', ['incomplete', 'active', 'past_due', 'canceled', 'unpaid', 'trialing']);
 export const webhookStatusEnum = pgEnum('webhook_status', ['active', 'paused', 'disabled']);
 export const webhookDeliveryStatusEnum = pgEnum('webhook_delivery_status', ['pending', 'success', 'failed', 'retrying']);
+export const channelTypeEnum = pgEnum('channel_type', ['web', 'email', 'whatsapp', 'sms']);
+export const channelStatusEnum = pgEnum('channel_status', ['active', 'inactive', 'pending', 'error']);
 
 // Session storage table.
 // (IMPORTANT) This table is mandatory for Replit Auth, don't drop it.
@@ -211,6 +213,25 @@ export const webhookDeliveries = pgTable("webhook_deliveries", {
   index("IDX_webhook_delivery_status").on(table.status),
 ]);
 
+// Messaging channels table
+export const channels = pgTable("channels", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id).notNull(),
+  type: channelTypeEnum("type").notNull(),
+  name: varchar("name", { length: 255 }).notNull(),
+  status: channelStatusEnum("status").default('inactive').notNull(),
+  config: jsonb("config").default({}),
+  isDefault: boolean("is_default").default(false),
+  createdBy: varchar("created_by").references(() => users.id),
+  lastMessageAt: timestamp("last_message_at"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("IDX_channel_tenant").on(table.tenantId),
+  index("IDX_channel_type").on(table.type),
+  index("IDX_channel_status").on(table.status),
+]);
+
 // Relations
 export const usersRelations = relations(users, ({ one, many }) => ({
   tenant: one(tenants, {
@@ -286,6 +307,17 @@ export const webhookDeliveriesRelations = relations(webhookDeliveries, ({ one })
   }),
 }));
 
+export const channelsRelations = relations(channels, ({ one }) => ({
+  tenant: one(tenants, {
+    fields: [channels.tenantId],
+    references: [tenants.id],
+  }),
+  creator: one(users, {
+    fields: [channels.createdBy],
+    references: [users.id],
+  }),
+}));
+
 // Insert schemas
 export const insertUserSchema = createInsertSchema(users).omit({
   id: true,
@@ -347,6 +379,13 @@ export const insertWebhookDeliverySchema = createInsertSchema(webhookDeliveries)
   completedAt: true,
 });
 
+export const insertChannelSchema = createInsertSchema(channels).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+  lastMessageAt: true,
+});
+
 // Types
 export type UpsertUser = typeof users.$inferInsert;
 export type User = typeof users.$inferSelect;
@@ -380,3 +419,6 @@ export type InsertWebhook = z.infer<typeof insertWebhookSchema>;
 
 export type WebhookDelivery = typeof webhookDeliveries.$inferSelect;
 export type InsertWebhookDelivery = z.infer<typeof insertWebhookDeliverySchema>;
+
+export type Channel = typeof channels.$inferSelect;
+export type InsertChannel = z.infer<typeof insertChannelSchema>;
