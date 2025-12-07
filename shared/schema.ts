@@ -19,6 +19,7 @@ export const conversationStatusEnum = pgEnum('conversation_status', ['active', '
 export const messageTypeEnum = pgEnum('message_type', ['user', 'ai', 'system']);
 export const workflowStatusEnum = pgEnum('workflow_status', ['draft', 'active', 'paused', 'archived']);
 export const workflowTriggerEnum = pgEnum('workflow_trigger', ['message_received', 'conversation_started', 'keyword_match', 'scheduled', 'manual']);
+export const subscriptionStatusEnum = pgEnum('subscription_status', ['incomplete', 'active', 'past_due', 'canceled', 'unpaid', 'trialing']);
 
 // Session storage table.
 // (IMPORTANT) This table is mandatory for Replit Auth, don't drop it.
@@ -149,6 +150,25 @@ export const aiMemory = pgTable("ai_memory", {
   lastUpdatedAt: timestamp("last_updated_at").defaultNow(),
 });
 
+// Subscriptions table for billing (source of truth for billing status)
+export const subscriptions = pgTable("subscriptions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id).notNull().unique(),
+  stripeCustomerId: varchar("stripe_customer_id").notNull().unique(),
+  stripeSubscriptionId: varchar("stripe_subscription_id").unique(),
+  stripePriceId: varchar("stripe_price_id"),
+  status: subscriptionStatusEnum("status").default('incomplete').notNull(),
+  plan: varchar("plan", { length: 50 }).default('free').notNull(),
+  currentPeriodStart: timestamp("current_period_start"),
+  currentPeriodEnd: timestamp("current_period_end"),
+  cancelAtPeriodEnd: boolean("cancel_at_period_end").default(false),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("IDX_subscription_tenant").on(table.tenantId),
+  index("IDX_subscription_stripe_customer").on(table.stripeCustomerId),
+]);
+
 // Relations
 export const usersRelations = relations(users, ({ one, many }) => ({
   tenant: one(tenants, {
@@ -159,11 +179,19 @@ export const usersRelations = relations(users, ({ one, many }) => ({
   workflows: many(workflows),
 }));
 
-export const tenantsRelations = relations(tenants, ({ many }) => ({
+export const tenantsRelations = relations(tenants, ({ one, many }) => ({
   users: many(users),
   conversations: many(conversations),
   workflows: many(workflows),
   analyticsEvents: many(analyticsEvents),
+  subscription: one(subscriptions),
+}));
+
+export const subscriptionsRelations = relations(subscriptions, ({ one }) => ({
+  tenant: one(tenants, {
+    fields: [subscriptions.tenantId],
+    references: [tenants.id],
+  }),
 }));
 
 export const conversationsRelations = relations(conversations, ({ one, many }) => ({
@@ -239,6 +267,12 @@ export const insertAnalyticsEventSchema = createInsertSchema(analyticsEvents).om
   createdAt: true,
 });
 
+export const insertSubscriptionSchema = createInsertSchema(subscriptions).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
 // Types
 export type UpsertUser = typeof users.$inferInsert;
 export type User = typeof users.$inferSelect;
@@ -263,3 +297,6 @@ export type AnalyticsEvent = typeof analyticsEvents.$inferSelect;
 export type InsertAnalyticsEvent = z.infer<typeof insertAnalyticsEventSchema>;
 
 export type AiMemory = typeof aiMemory.$inferSelect;
+
+export type Subscription = typeof subscriptions.$inferSelect;
+export type InsertSubscription = z.infer<typeof insertSubscriptionSchema>;

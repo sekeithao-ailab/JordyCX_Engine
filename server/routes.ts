@@ -1,4 +1,5 @@
 import type { Express } from "express";
+import express from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { setupAuth, isAuthenticated } from "./replitAuth";
@@ -468,6 +469,228 @@ export async function registerRoutes(
     } catch (error) {
       console.error("Error fetching workflows:", error);
       res.status(500).json({ message: "Failed to fetch workflows" });
+    }
+  });
+
+  // ============================================
+  // BILLING ROUTES
+  // ============================================
+
+  app.get("/api/billing/plans", async (req, res) => {
+    const { PLANS } = await import("./stripe");
+    res.json(PLANS);
+  });
+
+  app.get("/api/billing/subscription", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const user = await storage.getUser(userId);
+      
+      if (!user?.tenantId) {
+        return res.json({ subscription: null, plan: 'free' });
+      }
+      
+      const subscription = await storage.getSubscription(user.tenantId);
+      
+      if (!subscription) {
+        return res.json({ subscription: null, plan: 'free' });
+      }
+      
+      res.json({ subscription, plan: subscription.plan });
+    } catch (error) {
+      console.error("Error fetching subscription:", error);
+      res.status(500).json({ message: "Failed to fetch subscription" });
+    }
+  });
+
+  app.post("/api/billing/create-checkout-session", isAuthenticated, async (req: any, res) => {
+    try {
+      const { stripe, createStripeCustomer, createCheckoutSession, PLANS } = await import("./stripe");
+      
+      if (!stripe) {
+        return res.status(503).json({ message: "Billing not configured. Please contact support." });
+      }
+      
+      const { plan } = req.body;
+      const planConfig = PLANS[plan as keyof typeof PLANS];
+      
+      if (!planConfig || !planConfig.priceId) {
+        return res.status(400).json({ message: "Invalid plan or plan not available for purchase" });
+      }
+      
+      const userId = req.user.claims.sub;
+      const user = await storage.getUser(userId);
+      const tenantId = await storage.ensureUserHasTenant(userId);
+      const tenant = await storage.getTenant(tenantId);
+      
+      let subscription = await storage.getSubscription(tenantId);
+      let stripeCustomerId = subscription?.stripeCustomerId;
+      
+      if (!stripeCustomerId) {
+        const customer = await createStripeCustomer(
+          user?.email || '',
+          tenant?.name || 'Customer',
+          tenantId
+        );
+        
+        if (!customer) {
+          return res.status(500).json({ message: "Failed to create billing account" });
+        }
+        
+        stripeCustomerId = customer.id;
+        
+        await storage.createSubscription({
+          tenantId,
+          stripeCustomerId,
+          status: 'incomplete',
+          plan: 'free',
+        });
+      }
+      
+      const baseUrl = `${req.protocol}://${req.get('host')}`;
+      const session = await createCheckoutSession(
+        stripeCustomerId,
+        planConfig.priceId,
+        `${baseUrl}/account?billing=success`,
+        `${baseUrl}/account?billing=cancelled`
+      );
+      
+      if (!session) {
+        return res.status(500).json({ message: "Failed to create checkout session" });
+      }
+      
+      res.json({ sessionUrl: session.url });
+    } catch (error) {
+      console.error("Error creating checkout session:", error);
+      res.status(500).json({ message: "Failed to create checkout session" });
+    }
+  });
+
+  app.post("/api/billing/create-portal-session", isAuthenticated, async (req: any, res) => {
+    try {
+      const { stripe, createBillingPortalSession } = await import("./stripe");
+      
+      if (!stripe) {
+        return res.status(503).json({ message: "Billing not configured. Please contact support." });
+      }
+      
+      const userId = req.user.claims.sub;
+      const user = await storage.getUser(userId);
+      
+      if (!user?.tenantId) {
+        return res.status(400).json({ message: "No billing account found" });
+      }
+      
+      const subscription = await storage.getSubscription(user.tenantId);
+      
+      if (!subscription?.stripeCustomerId) {
+        return res.status(400).json({ message: "No billing account found" });
+      }
+      
+      const baseUrl = `${req.protocol}://${req.get('host')}`;
+      const session = await createBillingPortalSession(
+        subscription.stripeCustomerId,
+        `${baseUrl}/account`
+      );
+      
+      if (!session) {
+        return res.status(500).json({ message: "Failed to create portal session" });
+      }
+      
+      res.json({ portalUrl: session.url });
+    } catch (error) {
+      console.error("Error creating portal session:", error);
+      res.status(500).json({ message: "Failed to create portal session" });
+    }
+  });
+
+  // Stripe webhook handler - uses raw body
+  app.post("/api/billing/webhook", express.raw({ type: 'application/json' }), async (req, res) => {
+    try {
+      const { stripe, constructWebhookEvent, PLANS } = await import("./stripe");
+      
+      if (!stripe) {
+        return res.status(503).json({ message: "Billing not configured" });
+      }
+      
+      const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+      if (!webhookSecret) {
+        console.error("Stripe webhook secret not configured");
+        return res.status(500).json({ message: "Webhook not configured" });
+      }
+      
+      const sig = req.headers['stripe-signature'] as string;
+      const event = constructWebhookEvent(req.body, sig, webhookSecret);
+      
+      if (!event) {
+        return res.status(400).json({ message: "Invalid webhook signature" });
+      }
+      
+      // Handle the event
+      switch (event.type) {
+        case 'customer.subscription.created':
+        case 'customer.subscription.updated': {
+          const subscription = event.data.object as any;
+          const priceId = subscription.items?.data?.[0]?.price?.id;
+          
+          // Determine plan from price ID
+          let planName = 'free';
+          for (const [key, plan] of Object.entries(PLANS)) {
+            if (plan.priceId === priceId) {
+              planName = key;
+              break;
+            }
+          }
+          
+          await storage.updateSubscriptionByStripeId(subscription.id, {
+            status: subscription.status as any,
+            plan: planName,
+            stripePriceId: priceId,
+            currentPeriodStart: new Date(subscription.current_period_start * 1000),
+            currentPeriodEnd: new Date(subscription.current_period_end * 1000),
+            cancelAtPeriodEnd: subscription.cancel_at_period_end,
+          });
+          break;
+        }
+        
+        case 'customer.subscription.deleted': {
+          const subscription = event.data.object as any;
+          await storage.updateSubscriptionByStripeId(subscription.id, {
+            status: 'canceled',
+            plan: 'free',
+          });
+          break;
+        }
+        
+        case 'invoice.payment_succeeded': {
+          const invoice = event.data.object as any;
+          if (invoice.subscription) {
+            const existingSub = await storage.getSubscriptionByStripeSubscriptionId(invoice.subscription);
+            if (existingSub && !existingSub.stripeSubscriptionId) {
+              await storage.updateSubscription(existingSub.tenantId, {
+                stripeSubscriptionId: invoice.subscription,
+                status: 'active',
+              });
+            }
+          }
+          break;
+        }
+        
+        case 'invoice.payment_failed': {
+          const invoice = event.data.object as any;
+          if (invoice.subscription) {
+            await storage.updateSubscriptionByStripeId(invoice.subscription, {
+              status: 'past_due',
+            });
+          }
+          break;
+        }
+      }
+      
+      res.json({ received: true });
+    } catch (error) {
+      console.error("Webhook error:", error);
+      res.status(400).json({ message: "Webhook processing failed" });
     }
   });
 

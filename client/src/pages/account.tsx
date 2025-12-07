@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -9,26 +9,52 @@ import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/useAuth";
-import { useMutation } from "@tanstack/react-query";
+import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { isUnauthorizedError } from "@/lib/authUtils";
+import { useLocation } from "wouter";
 import {
   User,
-  Mail,
   Building2,
   Bell,
   Shield,
-  Palette,
   LogOut,
   Loader2,
   CheckCircle2,
   AlertCircle,
+  CreditCard,
+  Zap,
+  Check,
+  ExternalLink,
 } from "lucide-react";
+
+interface Plan {
+  name: string;
+  priceId: string | null;
+  price: number;
+  conversations: number;
+  workflows: number;
+  aiResponses: number;
+  features: string[];
+}
+
+interface SubscriptionData {
+  subscription: {
+    id: string;
+    plan: string;
+    status: string;
+    currentPeriodEnd: string;
+    cancelAtPeriodEnd: boolean;
+    stripeCustomerId?: string;
+  } | null;
+  plan: string;
+}
 
 export default function Account() {
   const { toast } = useToast();
   const { user, isLoading } = useAuth();
+  const [location] = useLocation();
   
   const [profileData, setProfileData] = useState({
     firstName: "",
@@ -52,6 +78,34 @@ export default function Account() {
       });
     }
   }, [user]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('billing') === 'success') {
+      toast({
+        title: "Subscription activated!",
+        description: "Your plan has been upgraded successfully.",
+      });
+      queryClient.invalidateQueries({ queryKey: ["/api/billing/subscription"] });
+      window.history.replaceState({}, '', '/account');
+    } else if (params.get('billing') === 'cancelled') {
+      toast({
+        title: "Checkout cancelled",
+        description: "Your subscription was not changed.",
+        variant: "destructive",
+      });
+      window.history.replaceState({}, '', '/account');
+    }
+  }, [toast]);
+
+  const { data: plans } = useQuery<Record<string, Plan>>({
+    queryKey: ["/api/billing/plans"],
+  });
+
+  const { data: subscriptionData, isLoading: isLoadingSubscription } = useQuery<SubscriptionData>({
+    queryKey: ["/api/billing/subscription"],
+    enabled: !!user,
+  });
 
   const updateProfileMutation = useMutation({
     mutationFn: async (data: typeof profileData) => {
@@ -85,6 +139,44 @@ export default function Account() {
     },
   });
 
+  const checkoutMutation = useMutation({
+    mutationFn: async (plan: string) => {
+      const response = await apiRequest("POST", "/api/billing/create-checkout-session", { plan });
+      return response.json();
+    },
+    onSuccess: (data) => {
+      if (data.sessionUrl) {
+        window.location.href = data.sessionUrl;
+      }
+    },
+    onError: (error: Error) => {
+      toast({
+        title: "Error",
+        description: error.message || "Failed to start checkout",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const portalMutation = useMutation({
+    mutationFn: async () => {
+      const response = await apiRequest("POST", "/api/billing/create-portal-session", {});
+      return response.json();
+    },
+    onSuccess: (data) => {
+      if (data.portalUrl) {
+        window.location.href = data.portalUrl;
+      }
+    },
+    onError: (error: Error) => {
+      toast({
+        title: "Error",
+        description: error.message || "Failed to open billing portal",
+        variant: "destructive",
+      });
+    },
+  });
+
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
     updateProfileMutation.mutate(profileData);
@@ -99,6 +191,8 @@ export default function Account() {
     }
     return "U";
   };
+
+  const currentPlan = subscriptionData?.plan || 'free';
 
   if (isLoading) {
     return (
@@ -135,20 +229,17 @@ export default function Account() {
 
   return (
     <div className="space-y-8 p-6 lg:p-8">
-      {/* Header */}
       <div>
         <h1 className="text-2xl font-bold tracking-tight" data-testid="text-page-title">
           Account Settings
         </h1>
         <p className="text-muted-foreground">
-          Manage your profile, preferences, and account settings.
+          Manage your profile, preferences, and billing.
         </p>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
-        {/* Main Settings */}
         <div className="lg:col-span-2 space-y-6">
-          {/* Profile Card */}
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
@@ -243,7 +334,112 @@ export default function Account() {
             </CardContent>
           </Card>
 
-          {/* Notifications */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <CreditCard className="h-5 w-5" />
+                Subscription & Billing
+              </CardTitle>
+              <CardDescription>
+                Manage your subscription plan and billing details.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-6">
+              <div className="flex items-center justify-between p-4 rounded-lg bg-muted/50">
+                <div>
+                  <p className="font-medium">Current Plan</p>
+                  <p className="text-sm text-muted-foreground">
+                    {plans?.[currentPlan]?.name || 'Free'} Plan
+                  </p>
+                </div>
+                <Badge variant={currentPlan === 'free' ? 'secondary' : 'default'}>
+                  {currentPlan.charAt(0).toUpperCase() + currentPlan.slice(1)}
+                </Badge>
+              </div>
+
+              {subscriptionData?.subscription?.currentPeriodEnd && (
+                <div className="text-sm text-muted-foreground">
+                  {subscriptionData.subscription.cancelAtPeriodEnd 
+                    ? `Your subscription will end on ${new Date(subscriptionData.subscription.currentPeriodEnd).toLocaleDateString()}`
+                    : `Next billing date: ${new Date(subscriptionData.subscription.currentPeriodEnd).toLocaleDateString()}`
+                  }
+                </div>
+              )}
+
+              {subscriptionData?.subscription?.stripeCustomerId && (
+                <Button 
+                  variant="outline" 
+                  onClick={() => portalMutation.mutate()}
+                  disabled={portalMutation.isPending}
+                  data-testid="button-manage-billing"
+                >
+                  {portalMutation.isPending ? (
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  ) : (
+                    <ExternalLink className="mr-2 h-4 w-4" />
+                  )}
+                  Manage Billing
+                </Button>
+              )}
+
+              <Separator />
+
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                {plans && Object.entries(plans).map(([key, plan]) => (
+                  <Card key={key} className={`relative ${currentPlan === key ? 'border-primary' : ''}`}>
+                    {key === 'pro' && (
+                      <div className="absolute -top-3 left-1/2 -translate-x-1/2">
+                        <Badge className="bg-primary">Popular</Badge>
+                      </div>
+                    )}
+                    <CardHeader className="pb-2">
+                      <CardTitle className="text-lg">{plan.name}</CardTitle>
+                      <div className="flex items-baseline gap-1">
+                        <span className="text-2xl font-bold">${plan.price}</span>
+                        {plan.price > 0 && <span className="text-muted-foreground">/mo</span>}
+                      </div>
+                    </CardHeader>
+                    <CardContent className="space-y-3">
+                      <ul className="space-y-2 text-sm">
+                        {plan.features.slice(0, 4).map((feature, idx) => (
+                          <li key={idx} className="flex items-start gap-2">
+                            <Check className="h-4 w-4 text-primary mt-0.5 flex-shrink-0" />
+                            <span>{feature}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </CardContent>
+                    <CardFooter>
+                      {currentPlan === key ? (
+                        <Button variant="outline" className="w-full" disabled>
+                          Current Plan
+                        </Button>
+                      ) : key === 'free' ? (
+                        <Button variant="ghost" className="w-full" disabled>
+                          Downgrade
+                        </Button>
+                      ) : (
+                        <Button 
+                          className="w-full"
+                          onClick={() => checkoutMutation.mutate(key)}
+                          disabled={checkoutMutation.isPending}
+                          data-testid={`button-upgrade-${key}`}
+                        >
+                          {checkoutMutation.isPending ? (
+                            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                          ) : (
+                            <Zap className="mr-2 h-4 w-4" />
+                          )}
+                          Upgrade
+                        </Button>
+                      )}
+                    </CardFooter>
+                  </Card>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
@@ -322,9 +518,7 @@ export default function Account() {
           </Card>
         </div>
 
-        {/* Sidebar */}
         <div className="space-y-6">
-          {/* Account Status */}
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
@@ -333,22 +527,34 @@ export default function Account() {
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-sm">Plan</span>
-                <Badge variant="secondary">Free</Badge>
+                <Badge variant="secondary">
+                  {plans?.[currentPlan]?.name || 'Free'}
+                </Badge>
               </div>
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-sm">Status</span>
-                <Badge className="bg-chart-1/10 text-chart-1">Active</Badge>
+                <Badge className="bg-chart-1/10 text-chart-1">
+                  {subscriptionData?.subscription?.status === 'active' ? 'Active' : 'Free Tier'}
+                </Badge>
               </div>
               <Separator />
-              <Button variant="outline" className="w-full" data-testid="button-upgrade">
-                Upgrade Plan
-              </Button>
+              {currentPlan === 'free' && (
+                <Button 
+                  variant="outline" 
+                  className="w-full" 
+                  onClick={() => checkoutMutation.mutate('starter')}
+                  disabled={checkoutMutation.isPending}
+                  data-testid="button-upgrade"
+                >
+                  <Zap className="mr-2 h-4 w-4" />
+                  Upgrade Plan
+                </Button>
+              )}
             </CardContent>
           </Card>
 
-          {/* Security */}
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
@@ -372,7 +578,6 @@ export default function Account() {
             </CardContent>
           </Card>
 
-          {/* Danger Zone */}
           <Card className="border-destructive/50">
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-destructive">
